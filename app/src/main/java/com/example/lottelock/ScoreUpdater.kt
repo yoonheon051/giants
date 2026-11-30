@@ -6,6 +6,10 @@ import org.json.JSONObject
 import java.time.LocalDate
 
 object ScoreUpdater {
+    /** 사용자가 직접 불러올 때 한 번에 보낼 수 있는 최대 요청 수 (비시즌에 몇 달을 거슬러 올라가도 이 안에서 멈춤) */
+    const val DEEP_REQUEST_BUDGET = 40
+    /** 3시간 주기 자동 갱신의 최대 요청 수 (최근 2주 1구간 + 하루씩 나눠 받기 + 기록) */
+    const val AUTO_REQUEST_BUDGET = 20
 
     fun seoulToday(): LocalDate = LocalDate.now(ScoreParser.SEOUL)
 
@@ -19,7 +23,8 @@ object ScoreUpdater {
      */
     fun refresh(context: Context, deep: Boolean = true): String {
         val prefs = Prefs(context)
-        val client = prefs.client()
+        // 한 번 갱신에 보낼 수 있는 요청 수 (평소엔 1~3회면 충분, 비시즌에 거슬러 올라가며 찾을 때 과하게 보내지 않도록)
+        val client = prefs.client(budget = if (deep) DEEP_REQUEST_BUDGET else AUTO_REQUEST_BUDGET)
         val team = prefs.teamCode
         val category = prefs.categoryId
         val today = seoulToday()
@@ -33,6 +38,8 @@ object ScoreUpdater {
         var todayGame: JSONObject? = null
         var finals: List<JSONObject> = emptyList()
         for (k in 0 until maxWindows) {
+            // 이번 구간 목록 + 마지막 경기 기록 1회를 보낼 여유가 없으면 거슬러 올라가기를 멈춤
+            if (k > 0 && !client.canAfford(2)) break
             val to = today.minusDays(14L * k)
             val games = client.schedule(category, team, to.minusDays(13), to)
             if (k == 0) todayGame = ScoreParser.findToday(games, team, today)
@@ -52,10 +59,14 @@ object ScoreUpdater {
         val today0 = todayGame?.let { ScoreParser.parseComposite(ScoreParser.compose(it, null), team) }
         // 서비스가 비정상 종료돼 남은 '진행 중' 경기 정리 (실시간 서비스가 돌고 있으면 건드리지 않음)
         if (today0?.isLive != true && !LiveScoreService.running) prefs.liveGame = ""
-        // 오늘 예정 경기는 앱 전광판에 '경기 전'으로 보여줌 (구장 정보가 있으면 함께)
-        prefs.upcomingGame = if (todayGame != null && today0?.state == GameState.SCHEDULED) {
-            ScoreParser.compose(todayGame!!, client.record(todayGame!!.optString("gameId"))).toString()
-        } else ""
+        // 오늘 예정 경기는 앱 전광판에 '경기 전'으로 보여줌 (구장 정보가 있으면 함께).
+        // 같은 경기의 기록(구장)을 이미 받아 두었으면 3시간마다 다시 받지 않음
+        prefs.upcomingGame = todayGame?.takeIf { today0?.state == GameState.SCHEDULED }?.let { g ->
+            val id = g.optString("gameId")
+            val saved = prefs.upcomingGame.takeIf { it.isNotBlank() }?.let { runCatching { JSONObject(it) }.getOrNull() }
+            val record = saved?.takeIf { it.optJSONObject("game")?.optString("gameId") == id }?.optJSONObject("record")
+            ScoreParser.compose(g, record ?: client.record(id)).toString()
+        } ?: ""
         prefs.lastRefreshAt = System.currentTimeMillis()
 
         val todayMsg = when {

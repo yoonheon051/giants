@@ -14,7 +14,9 @@ import android.provider.Settings
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.ImageView
+import android.widget.LinearLayout
 import android.widget.PopupMenu
+import android.widget.SeekBar
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
@@ -28,6 +30,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 
 /**
  * 메인 화면 (디자인 시안 "B + C").
@@ -43,6 +46,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var teamChip: TextView
     private lateinit var notifSwitch: Switch
     private lateinit var islandSwitch: Switch
+    private lateinit var islandLayoutValue: TextView
     private lateinit var bgValue: TextView
 
     private val requestNotificationPermission =
@@ -105,6 +109,9 @@ class MainActivity : ComponentActivity() {
         teamChip = findViewById(R.id.teamChip)
         notifSwitch = findViewById(R.id.notifSwitch)
         islandSwitch = findViewById(R.id.islandSwitch)
+        islandLayoutValue = findViewById(R.id.islandLayoutValue)
+        findViewById<View>(R.id.rowIslandLayout).setOnClickListener { showIslandLayoutDialog() }
+        bindIslandLayoutValue()
         bgValue = findViewById(R.id.bgValue)
 
         // 응원 팀 선택
@@ -140,6 +147,7 @@ class MainActivity : ComponentActivity() {
         }
 
         UpdateWorker.schedule(this)
+        if (prefs.islandOn) IslandKeeperWorker.schedule(this)
         bindTeamChip()
         applyBackground()
 
@@ -287,6 +295,7 @@ class MainActivity : ComponentActivity() {
         val wasLive = prefs.liveEnabled()
         prefs.islandOn = true
         setIslandSwitchSilently(true)
+        IslandKeeperWorker.schedule(this)   // 시스템이 앱을 종료해도 15분 안에 다시 띄움
         if (LiveScoreService.running) {
             LiveController.refreshUi(this)
         } else {
@@ -303,6 +312,75 @@ class MainActivity : ComponentActivity() {
                 toast("아일랜드를 띄우지 못했습니다: ${IslandController.lastError ?: "알 수 없는 이유"}")
             }
         }
+    }
+
+    // ── 아일랜드 크기·위치 (움직이면 떠 있는 알약에 바로 반영)
+
+    private fun showIslandLayoutDialog() {
+        if (!IslandController.isShowing) {
+            toast("먼저 '아일랜드 표시'를 켜 주세요. 떠 있는 알약을 보면서 조절합니다.")
+            return
+        }
+        IslandController.expand()   // 펼친 크기까지 보면서 조절하도록
+        val dp = resources.displayMetrics.density
+        val sizeLabel = TextView(this).apply { textSize = 15f; setTextColor(0xFF111827.toInt()) }
+        val posLabel = TextView(this).apply { textSize = 15f; setTextColor(0xFF111827.toInt()) }
+        // 크기: 60%~120%를 5% 단위로, 위치: 0~160dp를 2dp 단위로
+        val sizeBar = SeekBar(this).apply {
+            max = ((Prefs.MAX_ISLAND_SCALE - Prefs.MIN_ISLAND_SCALE) / SCALE_STEP).roundToInt()
+        }
+        val posBar = SeekBar(this).apply { max = Prefs.MAX_ISLAND_OFFSET_DP / OFFSET_STEP_DP }
+
+        fun scaleOf(p: Int) = Prefs.MIN_ISLAND_SCALE + p * SCALE_STEP
+        fun render() {
+            sizeLabel.text = "크기  ${(prefs.islandScale * 100).roundToInt()}%"
+            posLabel.text = "위치  상태표시줄 아래 ${prefs.islandOffsetDp}dp"
+            bindIslandLayoutValue()
+            IslandController.applyLayout(this)
+        }
+        fun load() {
+            sizeBar.progress = ((prefs.islandScale - Prefs.MIN_ISLAND_SCALE) / SCALE_STEP).roundToInt()
+            posBar.progress = prefs.islandOffsetDp / OFFSET_STEP_DP
+        }
+        val listener = object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(bar: SeekBar, p: Int, fromUser: Boolean) {
+                if (bar === sizeBar) prefs.islandScale = scaleOf(p) else prefs.islandOffsetDp = p * OFFSET_STEP_DP
+                render()
+            }
+            override fun onStartTrackingTouch(bar: SeekBar) {}
+            override fun onStopTrackingTouch(bar: SeekBar) {}
+        }
+        load()
+        render()
+        sizeBar.setOnSeekBarChangeListener(listener)
+        posBar.setOnSeekBarChangeListener(listener)
+
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding((24 * dp).toInt(), (12 * dp).toInt(), (24 * dp).toInt(), 0)
+            addView(sizeLabel); addView(sizeBar)
+            addView(posLabel.apply { setPadding(0, (16 * dp).toInt(), 0, 0) }); addView(posBar)
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle(R.string.row_island_layout)
+            .setView(content)
+            .setPositiveButton("완료", null)
+            .setNeutralButton("기본값", null)
+            .create()
+        dialog.setOnShowListener {
+            // '기본값'은 창을 닫지 않고 값만 되돌림
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+                prefs.islandScale = Prefs.DEFAULT_ISLAND_SCALE
+                prefs.islandOffsetDp = Prefs.DEFAULT_ISLAND_OFFSET_DP
+                load()
+                render()
+            }
+        }
+        dialog.show()
+    }
+
+    private fun bindIslandLayoutValue() {
+        islandLayoutValue.text = "${(prefs.islandScale * 100).roundToInt()}%"
     }
 
     private fun setIslandSwitchSilently(on: Boolean) {
@@ -375,4 +453,9 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+
+    companion object {
+        private const val SCALE_STEP = 0.05f
+        private const val OFFSET_STEP_DP = 2
+    }
 }

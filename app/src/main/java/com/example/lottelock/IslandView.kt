@@ -1,6 +1,7 @@
 // Lucian UX/UI Prompt #459 · MIT License (c) 2026 Seokwoooo · https://lucianlabs.dev/uxui-prompt/#459
 package com.example.lottelock
 
+import android.animation.ArgbEvaluator
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
@@ -34,6 +35,8 @@ import kotlin.math.roundToInt
  *
  * 한 번 누르면 펼쳐지고(이닝별 점수), 펼친 상태에서 한 번 더 누르면 [onOpenApp].
  * 바깥을 누르거나 8초 동안 그대로 두면 다시 접힌다. 길게 누르면 [onDismiss] (아일랜드 끄기).
+ * 같은 경기에서 점수가 바뀌면 알약이 톡 튀고 득점한 팀 점수가 주황색으로 반짝인다.
+ * 경기 전에는 시작 시각과 남은 시간(예: 18:30 · 2시간 후)을 보여주고 30초마다 고친다.
  */
 @SuppressLint("ViewConstructor")
 class IslandView(context: Context) : View(context) {
@@ -50,22 +53,57 @@ class IslandView(context: Context) : View(context) {
 
     var game: GameResult? = null
         set(v) {
+            val old = field
             field = v
+            if (old != null && v != null && old.id == v.id) {
+                val awayScored = v.away.runs != old.away.runs
+                val homeScored = v.home.runs != old.home.runs
+                if (awayScored || homeScored) celebrate(awayScored, homeScored)
+            }
             updateDescription()
+            scheduleTick()
+            invalidate()
+        }
+
+    /** 전체 크기 배율 (1 = 원본 #459 크기). 앱의 '아일랜드 크기·위치'에서 바꾼다 */
+    var scale: Float = Prefs.DEFAULT_ISLAND_SCALE
+        set(v) {
+            field = v
+            strokePaint.strokeWidth = dp(1f)
+            requestLayout()
             invalidate()
         }
 
     var expanded = false
         private set
 
-    // 모든 크기(알약·글자·모서리)는 아래 dp/sp를 거치므로 SCALE 하나로 전체 크기를 비율 그대로 조절한다
+    // 모든 크기(알약·글자·모서리)는 아래 dp/sp를 거치므로 [scale] 하나로 전체 크기를 비율 그대로 조절한다
     private val density = resources.displayMetrics.density
-    private fun dp(v: Float) = v * density * SCALE
-    private fun sp(v: Float) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, v, resources.displayMetrics) * SCALE
+    private fun dp(v: Float) = v * density * scale
+    private fun sp(v: Float) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, v, resources.displayMetrics) * scale
 
     // 원본 #459의 모양별 크기: 접힘 [206, 36, 18], 펼침은 라인스코어가 들어가도록 높이만 키움
-    private val cw = dp(206f); private val ch = dp(36f); private val cr = dp(18f)
-    private val ew = dp(316f); private val eh = dp(132f); private val er = dp(44f)
+    private val cw get() = dp(206f)
+    private val ch get() = dp(36f)
+    private val cr get() = dp(18f)
+    private val ew get() = dp(316f)
+    private val eh get() = dp(132f)
+    private val er get() = dp(44f)
+
+    // 득점 반짝임: 1 → 0 으로 줄어들며 득점한 팀 점수 색이 주황 → 원래 색
+    private var flashAway = false
+    private var flashHome = false
+    private var flash = 0f
+    private var flashAnimator: ValueAnimator? = null
+
+    // 경기 전 남은 시간 표시를 30초마다 고침
+    private val tick = object : Runnable {
+        override fun run() {
+            updateDescription()
+            invalidate()
+            scheduleTick()
+        }
+    }
 
     private var progress = 0f     // 0 접힘 → 1 펼침 (스프링이라 1을 살짝 넘었다 돌아옴)
     private var contentT = 1f     // 내용 전환 진행 (시간 기준 0→1)
@@ -76,7 +114,7 @@ class IslandView(context: Context) : View(context) {
 
     private val pillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = BLACK }
     private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE; strokeWidth = dp(1f); color = 0x21FFFFFF   // rgba(255,255,255,.13)
+        style = Paint.Style.STROKE; strokeWidth = density; color = 0x21FFFFFF   // rgba(255,255,255,.13), 1dp
     }
     private val semibold = Typeface.create(Typeface.DEFAULT, 600, false)
     private val bold = Typeface.create(Typeface.DEFAULT, 700, false)
@@ -163,10 +201,37 @@ class IslandView(context: Context) : View(context) {
         animate().scaleX(s).scaleY(s).setDuration(ms).setInterpolator(curve ?: LinearInterpolator()).start()
     }
 
+    /** 득점: 알약이 톡 튀고(1.07배 → 스프링으로 복귀) 득점한 팀 점수가 1.6초 동안 주황색으로 반짝임 */
+    private fun celebrate(away: Boolean, home: Boolean) {
+        flashAway = away
+        flashHome = home
+        flashAnimator?.cancel()
+        if (!ValueAnimator.areAnimatorsEnabled()) return   // 동작 줄이기: 튀지도 반짝이지도 않음
+        flashAnimator = ValueAnimator.ofFloat(1f, 0f).apply {
+            duration = FLASH_MS
+            addUpdateListener { flash = it.animatedValue as Float; invalidate() }
+            start()
+        }
+        animate().scaleX(1.07f).scaleY(1.07f).setDuration(160L).setInterpolator(LinearInterpolator())
+            .withEndAction { pressScale(1f, 450L, releaseCurve) }.start()
+    }
+
+    private fun scheduleTick() {
+        removeCallbacks(tick)
+        if (game?.state == GameState.SCHEDULED && isAttachedToWindow) postDelayed(tick, TICK_MS)
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        scheduleTick()
+    }
+
     override fun onDetachedFromWindow() {
         removeCallbacks(collapseLater)
         removeCallbacks(longPress)
+        removeCallbacks(tick)
         animator?.cancel()
+        flashAnimator?.cancel()
         super.onDetachedFromWindow()
     }
 
@@ -218,8 +283,9 @@ class IslandView(context: Context) : View(context) {
         canvas.restoreToCount(saved)
     }
 
-    /** 접힘: 원정 이름 점수 · (자리가 있으면 상태) · 점수 이름 홈 */
+    /** 접힘: 원정 이름 점수 · (자리가 있으면 상태) · 점수 이름 홈. 경기 전이면 [drawCollapsedUpcoming] */
     private fun drawCollapsed(c: Canvas, g: GameResult) {
+        if (g.state == GameState.SCHEDULED) return drawCollapsedUpcoming(c, g)
         val pad = dp(14f)
         val cy = ch / 2f
 
@@ -233,11 +299,11 @@ class IslandView(context: Context) : View(context) {
         var x = pad
         x += drawText(c, g.away.shortName, x, cy, 12.5f, semibold, nameColor(g, home = false))
         x += dp(5f)
-        drawText(c, g.away.runs.toString(), x, cy, 15f, bold, WHITE)
+        drawText(c, g.away.runs.toString(), x, cy, 15f, bold, runsColor(WHITE, flashAway))
 
         // 홈 (오른쪽)
         x = cw - pad - homeW
-        x += drawText(c, g.home.runs.toString(), x, cy, 15f, bold, WHITE)
+        x += drawText(c, g.home.runs.toString(), x, cy, 15f, bold, runsColor(WHITE, flashHome))
         x += dp(5f)
         drawText(c, g.home.shortName, x, cy, 12.5f, semibold, nameColor(g, home = true))
 
@@ -249,6 +315,20 @@ class IslandView(context: Context) : View(context) {
             val left = pad + awayW + (free + dp(12f) - statusW) / 2
             drawText(c, status, left, cy, 11.5f, semibold, statusColor(g))
         }
+    }
+
+    /** 접힘 (경기 전): 원정 · 18:30 · 2시간 후 · 홈 */
+    private fun drawCollapsedUpcoming(c: Canvas, g: GameResult) {
+        val pad = dp(14f)
+        val cy = ch / 2f
+        val awayW = drawText(c, g.away.shortName, pad, cy, 12.5f, semibold, nameColor(g, home = false))
+        val homeW = measure(g.home.shortName, 12.5f, semibold)
+        drawText(c, g.home.shortName, cw - pad - homeW, cy, 12.5f, semibold, nameColor(g, home = true))
+
+        val free = cw - pad * 2 - awayW - homeW - dp(12f)
+        val full = startTime(g) + " · " + untilStart(g)
+        val shown = if (measure(full, 11.5f, semibold) <= free) full else startTime(g)
+        drawCentered(c, shown, pad + awayW + (cw - pad * 2 - awayW - homeW) / 2, cy, 11.5f, semibold, ORANGE)
     }
 
     /** 펼침: 상태·날짜·구장 / 라인스코어 / '누르면 앱 열기' */
@@ -267,6 +347,21 @@ class IslandView(context: Context) : View(context) {
         if (metaRoom > 0) {
             val shown = ellipsize(meta, 12f, semibold, metaRoom)
             drawText(c, shown, ew - pad - measure(shown, 12f, semibold), headY, 12f, semibold, DIM)
+        }
+
+        if (g.state == GameState.SCHEDULED) {
+            // 경기 전: 라인스코어 대신 대진과 시작 시각
+            val vs = " vs "
+            val awayW = measure(g.away.shortName, 16f, bold)
+            val vsW = measure(vs, 13f, semibold)
+            val homeW = measure(g.home.shortName, 16f, bold)
+            var x = (ew - awayW - vsW - homeW) / 2
+            x += drawText(c, g.away.shortName, x, dp(60f), 16f, bold, nameColor(g, home = false))
+            x += drawText(c, vs, x, dp(60f), 13f, semibold, DIM)
+            drawText(c, g.home.shortName, x, dp(60f), 16f, bold, nameColor(g, home = true))
+            drawCentered(c, "PLAY BALL " + startTime(g) + " · " + untilStart(g), ew / 2, dp(88f), 13f, semibold, ORANGE)
+            drawCentered(c, "한 번 더 누르면 앱 열기", ew / 2, dp(118f), 11f, semibold, FAINT)
+            return
         }
 
         // 라인스코어
@@ -292,7 +387,8 @@ class IslandView(context: Context) : View(context) {
             cells.forEachIndexed { i, s -> drawCentered(c, s, pad + teamCol + cell * (i + 0.5f), rowY, 13.5f, semibold, WHITE) }
             val base = cells.size
             val tracked = isHome == g.trackedIsHome
-            drawCentered(c, line.runs.toString(), pad + teamCol + cell * (base + 0.5f), rowY, 14.5f, bold, if (tracked) ORANGE else WHITE)
+            drawCentered(c, line.runs.toString(), pad + teamCol + cell * (base + 0.5f), rowY, 14.5f, bold,
+                runsColor(if (tracked) ORANGE else WHITE, if (isHome) flashHome else flashAway))
             drawCentered(c, line.hits?.toString() ?: "-", pad + teamCol + cell * (base + 1.5f), rowY, 13.5f, semibold, DIM)
             drawCentered(c, line.errors?.toString() ?: "-", pad + teamCol + cell * (base + 2.5f), rowY, 13.5f, semibold, DIM)
         }
@@ -346,12 +442,31 @@ class IslandView(context: Context) : View(context) {
 
     private fun nameColor(g: GameResult, home: Boolean) = if (home == g.trackedIsHome) RED else WHITE
 
+    /** 득점 반짝임 중이면 [base] 대신 주황 쪽으로 섞은 색 */
+    private fun runsColor(base: Int, flashing: Boolean): Int =
+        if (flashing && flash > 0f) ArgbEvaluator().evaluate(flash, base, ORANGE) as Int else base
+
+    private fun startTime(g: GameResult): String =
+        Instant.ofEpochSecond(g.timestamp).atZone(ScoreParser.SEOUL).format(TIME_FMT)
+
+    /** 시작까지 남은 시간: "2시간 13분 후", "45분 후", "곧 시작" */
+    private fun untilStart(g: GameResult): String {
+        val min = (g.timestamp * 1000 - System.currentTimeMillis()) / 60_000
+        return when {
+            min <= 0 -> "곧 시작"
+            min < 60 -> "${min}분 후"
+            min % 60 == 0L -> "${min / 60}시간 후"
+            else -> "${min / 60}시간 ${min % 60}분 후"
+        }
+    }
+
     private fun updateDescription() {
         val g = game
-        contentDescription = if (g == null) "스코어보드" else {
-            "${g.scoreLine}, ${statusLabel(g).removePrefix("● ")}" +
-                if (expanded) ". 펼침, 한 번 더 누르면 앱 열기" else ". 누르면 펼침"
-        }
+        contentDescription = when {
+            g == null -> "스코어보드, 불러온 경기가 없습니다"
+            g.state == GameState.SCHEDULED -> "${g.away.shortName} 대 ${g.home.shortName}, ${startTime(g)} 시작, ${untilStart(g)}"
+            else -> "${g.scoreLine}, ${statusLabel(g).removePrefix("● ")}"
+        } + if (expanded) ". 펼침, 한 번 더 누르면 앱 열기" else ". 누르면 펼침"
     }
 
     private fun isNight() =
@@ -360,11 +475,12 @@ class IslandView(context: Context) : View(context) {
     private fun lerp(a: Float, b: Float, t: Float) = a + (b - a) * t
 
     companion object {
-        /** 아일랜드 전체 크기 배율 (1 = 원본 #459 크기: 접힘 206×36, 펼침 316×132) */
-        private const val SCALE = 0.85f
         private const val SIZE_MS = 580L
         private const val AUTO_COLLAPSE_MS = 8_000L
+        private const val FLASH_MS = 1_600L
+        private const val TICK_MS = 30_000L
         private val DATE_FMT = DateTimeFormatter.ofPattern("M월 d일 (E)", Locale.KOREAN)
+        private val TIME_FMT = DateTimeFormatter.ofPattern("HH:mm")
 
         // 원본 #459 색: 검정 알약, 초록 #30D158, 주황 #FF9F0A, 흐린 흰색 55%
         private const val BLACK = 0xFF000000.toInt()

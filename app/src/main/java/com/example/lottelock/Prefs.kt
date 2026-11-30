@@ -61,6 +61,16 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("island_on", false) || sp.getBoolean("island_pinned", false)
         set(v) = sp.edit { putBoolean("island_on", v); remove("island_pinned") }
 
+    /** 아일랜드 크기 배율 (1 = 원본 #459 크기). 앱의 '아일랜드 크기·위치'에서 조절 */
+    var islandScale: Float
+        get() = sp.getFloat("island_scale", DEFAULT_ISLAND_SCALE).coerceIn(MIN_ISLAND_SCALE, MAX_ISLAND_SCALE)
+        set(v) = sp.edit { putFloat("island_scale", v.coerceIn(MIN_ISLAND_SCALE, MAX_ISLAND_SCALE)) }
+
+    /** 아일랜드를 상태표시줄 아래로 얼마나 내릴지 (dp) */
+    var islandOffsetDp: Int
+        get() = sp.getInt("island_offset_dp", DEFAULT_ISLAND_OFFSET_DP).coerceIn(0, MAX_ISLAND_OFFSET_DP)
+        set(v) = sp.edit { putInt("island_offset_dp", v.coerceIn(0, MAX_ISLAND_OFFSET_DP)) }
+
     /** 아일랜드를 켰고 '다른 앱 위에 표시' 권한도 있음 */
     fun islandReady(): Boolean = islandOn && IslandController.canDraw(appContext)
 
@@ -111,11 +121,18 @@ class Prefs(context: Context) {
     val requestsToday: Int
         get() = if (sp.getString("calls_date", "") == today()) sp.getInt("calls_count", 0) else 0
 
-    fun client() = NaverSportsClient(onRequest = ::countRequest)
+    /** [budget]: 이 클라이언트로 보낼 수 있는 최대 요청 수 (기본은 제한 없음, 하루 한도는 실시간 서비스가 따로 확인) */
+    fun client(budget: Int = Int.MAX_VALUE) = NaverSportsClient(onRequest = ::countRequest, budget = budget)
 
     companion object {
         const val MAX_GAMES = 3
         /** 실시간 갱신은 하루 이 요청 수를 넘으면 멈춤 (보통 경기 하나에 100회 안팎) */
         const val LIVE_REQUEST_LIMIT = 400
+
+        const val DEFAULT_ISLAND_SCALE = 0.85f
+        const val MIN_ISLAND_SCALE = 0.6f
+        const val MAX_ISLAND_SCALE = 1.2f
+        const val DEFAULT_ISLAND_OFFSET_DP = 6
+        const val MAX_ISLAND_OFFSET_DP = 160
     }
 }

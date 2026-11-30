@@ -7,6 +7,7 @@
     <string name="row_notification">알림에 스코어보드 표시</string>
     <string name="row_island">아일랜드 표시</string>
     <string name="row_island_desc">최근 경기·실시간 점수를 화면 위 알약으로 · 길게 누르면 꺼짐</string>
+    <string name="row_island_layout">아일랜드 크기·위치</string>
     <string name="row_background">스코어보드 배경</string>
     <string name="row_notification_settings">휴대폰 알림 설정</string>
     <string name="bg_default">기본</string>

@@ -13,6 +13,9 @@
     <!-- 경기 중 점수 아일랜드 (다른 앱 위에 표시: 사용자가 설정에서 직접 허용) -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
+    <!-- 재부팅 후 아일랜드 다시 띄우기, 지워진 경기 시작 알람 다시 예약 -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+
     <!-- 경기 시작 시각에 정확히 깨어나기 (Android 13+: 자동 허용 / 12: 기본 허용) -->
     <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
     <uses-permission
@@ -49,5 +52,14 @@
         <receiver
             android:name=".GameStartReceiver"
             android:exported="false" />
+
+        <receiver
+            android:name=".BootReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>

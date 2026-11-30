@@ -27,6 +27,7 @@ object IslandController {
 
     private val main = Handler(Looper.getMainLooper())
     private var view: IslandView? = null
+    private var params: WindowManager.LayoutParams? = null
     private var winCtx: Context? = null
 
     /** 마지막으로 아일랜드를 띄우지 못한 이유 (앱 화면에서 보여줌). 띄우면 null */
@@ -73,9 +74,29 @@ object IslandController {
         val prefs = Prefs(context)
         prefs.islandOn = false
         hide(context)
+        IslandKeeperWorker.cancel(context)
         if (prefs.liveEnabled()) LiveController.refreshUi(context)   // 경기 중이면 알림으로 다시 표시
         else LiveController.stop(context)
         onIslandChanged?.invoke()
+    }
+
+    /** 떠 있는 알약을 펼침 (크기 조절할 때 펼친 모양도 보이도록. 8초 뒤 알아서 접힘) */
+    fun expand() {
+        main.post { view?.setExpanded(true) }
+    }
+
+    /** 저장된 크기·위치를 떠 있는 알약에 바로 적용 (앱의 '아일랜드 크기·위치'에서 조절하는 동안) */
+    fun applyLayout(context: Context) {
+        val app = context.applicationContext
+        main.post {
+            val ctx = windowContext(app)
+            val v = view ?: return@post
+            val lp = params ?: return@post
+            val prefs = Prefs(ctx)
+            v.scale = prefs.islandScale
+            lp.y = topOffset(ctx, prefs)
+            runCatching { ctx.getSystemService(WindowManager::class.java).updateViewLayout(v, lp) }
+        }
     }
 
     // ── 창 다루기 (메인 스레드)
@@ -83,7 +104,9 @@ object IslandController {
     private fun showNow(ctx: Context, game: GameResult?) {
         view?.let { it.game = game; return }
         if (!canDraw(ctx)) { lastError = NO_PERMISSION; return }
+        val prefs = Prefs(ctx)
         val v = IslandView(ctx).apply {
+            scale = prefs.islandScale
             this.game = game
             onOpenApp = { openApp(ctx) }
             onDismiss = { disable(ctx) }
@@ -100,11 +123,11 @@ object IslandController {
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            y = statusBarHeight(ctx) + (6 * ctx.resources.displayMetrics.density).toInt()
+            y = topOffset(ctx, prefs)
             title = "LotteScoreboardIsland"
         }
         runCatching { ctx.getSystemService(WindowManager::class.java).addView(v, lp) }
-            .onSuccess { view = v; lastError = null }
+            .onSuccess { view = v; params = lp; lastError = null }
             .onFailure {
                 lastError = "${it.javaClass.simpleName}: ${it.message}"
                 Prefs(ctx).lastStatus = "아일랜드 표시 실패: $lastError"
@@ -114,6 +137,7 @@ object IslandController {
     private fun hideNow(ctx: Context) {
         val v = view ?: return
         view = null
+        params = null
         runCatching { ctx.getSystemService(WindowManager::class.java).removeView(v) }
     }
 
@@ -135,6 +159,10 @@ object IslandController {
             app.createWindowContext(display, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, null).also { winCtx = it }
         }
     }
+
+    /** 화면 맨 위에서 알약까지: 상태표시줄 높이 + 사용자가 정한 간격 */
+    private fun topOffset(ctx: Context, prefs: Prefs): Int =
+        statusBarHeight(ctx) + (prefs.islandOffsetDp * ctx.resources.displayMetrics.density).toInt()
 
     private fun statusBarHeight(ctx: Context): Int {
         @Suppress("DiscouragedApi")
