@@ -58,9 +58,10 @@ class IslandView(context: Context) : View(context) {
     var expanded = false
         private set
 
+    // 모든 크기(알약·글자·모서리)는 아래 dp/sp를 거치므로 SCALE 하나로 전체 크기를 비율 그대로 조절한다
     private val density = resources.displayMetrics.density
-    private fun dp(v: Float) = v * density
-    private fun sp(v: Float) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, v, resources.displayMetrics)
+    private fun dp(v: Float) = v * density * SCALE
+    private fun sp(v: Float) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, v, resources.displayMetrics) * SCALE
 
     // 원본 #459의 모양별 크기: 접힘 [206, 36, 18], 펼침은 라인스코어가 들어가도록 높이만 키움
     private val cw = dp(206f); private val ch = dp(36f); private val cr = dp(18f)
@@ -359,6 +360,8 @@ class IslandView(context: Context) : View(context) {
     private fun lerp(a: Float, b: Float, t: Float) = a + (b - a) * t
 
     companion object {
+        /** 아일랜드 전체 크기 배율 (1 = 원본 #459 크기: 접힘 206×36, 펼침 316×132) */
+        private const val SCALE = 0.85f
         private const val SIZE_MS = 580L
         private const val AUTO_COLLAPSE_MS = 8_000L
         private val DATE_FMT = DateTimeFormatter.ofPattern("M월 d일 (E)", Locale.KOREAN)
